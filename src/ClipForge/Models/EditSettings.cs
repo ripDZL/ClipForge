@@ -25,7 +25,9 @@ public sealed class EditSettings
     public string Quality { get; set; } = "Recommended";
     public bool SmartFastCopy { get; set; } = true;
     public bool ScrubMetadata { get; set; }
-    public int GifFps { get; set; } = 30;
+    public int GifFps { get; set; } = 60;
     public int GifMaxEdge { get; set; } = 720;
     public bool GifLoop { get; set; } = true;
+    public string GifCompression { get; set; } = "Compact";
+    public long GifTargetBytes { get; set; } // 0 = no limit
 }

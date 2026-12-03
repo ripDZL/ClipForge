@@ -171,7 +171,7 @@ public sealed class ExportService
         try
         {
             if (gif)
-                await ExportGifAsync(ffmpeg, inputFullPath, s, duration, filters, tempOutput, progress, cancellationToken);
+                await ExportGifAsync(ffmpeg, inputFullPath, info, s, duration, filters, tempOutput, progress, cancellationToken);
             else
             {
                 var psi = VideoCommand(false);
@@ -208,48 +208,96 @@ public sealed class ExportService
         finally { TryDeletePartialOutput(tempOutput); }
     }
 
-    private async Task ExportGifAsync(string ffmpeg, string inputPath, EditSettings s, TimeSpan duration,
+    private async Task ExportGifAsync(string ffmpeg, string inputPath, VideoInfo info, EditSettings s, TimeSpan duration,
         List<string> filters, string tempOutput, IProgress<double>? progress, CancellationToken token)
     {
-        if (s.GifFps is not (30 or 60))
-            throw new InvalidOperationException("GIF frame rate must be 30 or 60 FPS.");
-        if (s.GifMaxEdge is not (0 or 480 or 720 or 1080))
+        if (s.GifFps is not (30 or 50 or 60))
+            throw new InvalidOperationException("GIF frame rate must be 30, 50 or 60 FPS.");
+        if (s.GifMaxEdge is not (0 or 240 or 360 or 480 or 720 or 1080))
             throw new InvalidOperationException("Invalid GIF size preset.");
-        if (s.GifMaxEdge > 0)
+        if (s.GifTargetBytes < 0)
+            throw new InvalidOperationException("Invalid GIF file-size limit.");
+
+        var (colors, dither) = s.GifCompression switch
         {
-            var edge = s.GifMaxEdge.ToString(CultureInfo.InvariantCulture);
-            filters.Add($"scale=w='min(iw,{edge})':h='min(ih,{edge})':force_original_aspect_ratio=decrease:flags=lanczos");
+            "High quality" => (256, "sierra2_4a"),
+            "Balanced" => (128, "bayer:bayer_scale=5"),
+            "Compact" => (64, "none"),
+            "Maximum compression" => (32, "none"),
+            _ => throw new InvalidOperationException("Invalid GIF compression preset.")
+        };
+        int edge = s.GifMaxEdge;
+        int sourceEdge = Math.Max(info.Width, info.Height);
+        if (s.CropMode == "Draw Custom")
+        {
+            var crop = NormalizeCustomCrop(info, s);
+            sourceEdge = Math.Max(crop.width, crop.height);
         }
-        filters.Add("fps=" + s.GifFps.ToString(CultureInfo.InvariantCulture));
-        var chain = string.Join(',', filters);
-        // Two passes avoid buffering the entire decoded clip in a split graph.
+        // A size target is opt-in. Never shorten the clip or reduce its FPS to meet it.
+        const int maxAttempts = 8;
         var scratch = Path.Combine(Path.GetTempPath(), "ClipForge-GIF-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(scratch);
         var palettePath = Path.Combine(scratch, "palette.png");
         try
         {
-            ProcessStartInfo GifInput()
+            for (int attempt = 0; attempt < maxAttempts; attempt++)
             {
-                var psi = NewCommand(ffmpeg);
-                if (s.Start > TimeSpan.Zero) Add(psi, "-ss", FormatTime(s.Start));
-                Add(psi, "-t", FormatTime(duration), "-protocol_whitelist", AllowedInputProtocols, "-i", inputPath);
-                return psi;
-            }
-            var palette = GifInput();
-            Add(palette, "-map", "0:v:0", "-an", "-vf", chain + ",palettegen=stats_mode=full",
-                "-frames:v", "1", "-update", "1", "-progress", "pipe:2", "-nostats", palettePath);
-            progress?.Report(0);
-            await RunProcessAsync(palette, duration, 0, 35, progress, token);
-            if (!File.Exists(palettePath)) throw new InvalidOperationException("GIF palette generation produced no image.");
-            progress?.Report(35);
+                token.ThrowIfCancellationRequested();
+                TryDeletePartialOutput(palettePath);
+                TryDeletePartialOutput(tempOutput);
+                var passFilters = new List<string>(filters);
+                if (edge > 0)
+                {
+                    var limit = edge.ToString(CultureInfo.InvariantCulture);
+                    passFilters.Add($"scale=w='min(iw,{limit})':h='min(ih,{limit})':force_original_aspect_ratio=decrease:flags=lanczos");
+                }
+                passFilters.Add("fps=" + s.GifFps.ToString(CultureInfo.InvariantCulture));
+                var chain = string.Join(',', passFilters);
+                ProcessStartInfo GifInput()
+                {
+                    var psi = NewCommand(ffmpeg);
+                    if (s.Start > TimeSpan.Zero) Add(psi, "-ss", FormatTime(s.Start));
+                    Add(psi, "-t", FormatTime(duration), "-protocol_whitelist", AllowedInputProtocols, "-i", inputPath);
+                    return psi;
+                }
 
-            var render = GifInput();
-            Add(render, "-protocol_whitelist", AllowedInputProtocols, "-i", palettePath,
-                "-filter_complex", "[0:v:0]" + chain + "[v];[v][1:v:0]paletteuse=dither=sierra2_4a:diff_mode=rectangle[gif]",
-                "-map", "[gif]", "-an", "-map_metadata", "-1", "-map_chapters", "-1",
-                "-loop", s.GifLoop ? "0" : "-1", "-fps_mode", "passthrough",
-                "-progress", "pipe:2", "-nostats", tempOutput);
-            await RunProcessAsync(render, duration, 35, 99, progress, token);
+                // Reserve a transparent palette entry for unchanged pixels, allowing delta-frame compression.
+                var palette = GifInput();
+                Add(palette, "-map", "0:v:0", "-an", "-vf",
+                    chain + ",palettegen=stats_mode=full:reserve_transparent=1:max_colors=" + colors.ToString(CultureInfo.InvariantCulture),
+                    "-frames:v", "1", "-update", "1", "-progress", "pipe:2", "-nostats", palettePath);
+                // Progress stays monotonic across size retries, but the exact number of passes is content-dependent.
+                double from = s.GifTargetBytes == 0 ? 0 : 99.0 * (1 - Math.Pow(0.5, attempt));
+                double to = s.GifTargetBytes == 0 ? 99 : 99.0 * (1 - Math.Pow(0.5, attempt + 1));
+                double middle = from + (to - from) * 0.35;
+                progress?.Report(from);
+                await RunProcessAsync(palette, duration, from, middle, progress, token);
+                if (!File.Exists(palettePath)) throw new InvalidOperationException("GIF palette generation produced no image.");
+                progress?.Report(middle);
+
+                var render = GifInput();
+                Add(render, "-protocol_whitelist", AllowedInputProtocols, "-i", palettePath,
+                    "-filter_complex", "[0:v:0]" + chain + "[v];[v][1:v:0]paletteuse=dither=" + dither + ":diff_mode=rectangle[gif]",
+                    "-map", "[gif]", "-an", "-map_metadata", "-1", "-map_chapters", "-1",
+                    "-gifflags", "+offsetting+transdiff", "-global_palette", "1",
+                    "-loop", s.GifLoop ? "0" : "-1", "-fps_mode", "passthrough",
+                    "-progress", "pipe:2", "-nostats", tempOutput);
+                await RunProcessAsync(render, duration, middle, to, progress, token);
+                token.ThrowIfCancellationRequested();
+                var output = new FileInfo(tempOutput);
+                if (!output.Exists || output.Length == 0)
+                    throw new InvalidOperationException("GIF encoding produced no file.");
+                if (s.GifTargetBytes == 0 || output.Length <= s.GifTargetBytes) return;
+
+                // Pixel area is a useful first approximation, not a guarantee of GIF size.
+                // Re-encode from the original source rather than repeatedly quantizing the previous GIF.
+                int currentEdge = edge == 0 ? sourceEdge : Math.Min(edge, sourceEdge);
+                if (currentEdge <= 64 || attempt == maxAttempts - 1)
+                    throw new InvalidOperationException("Cannot meet the selected GIF size limit without further reducing quality. Choose a larger limit, Maximum compression, or a shorter trim. The frame rate was not reduced.");
+                int nextEdge = Math.Max(64, (int)Math.Floor(currentEdge *
+                    Math.Clamp(Math.Sqrt((double)s.GifTargetBytes / output.Length) * 0.90, 0.25, 0.85)));
+                edge = Math.Min(currentEdge - 1, nextEdge);
+            }
         }
         finally
         {

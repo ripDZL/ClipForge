@@ -593,8 +593,10 @@ public partial class MainWindow : Window
             Quality = GetComboText(QualityCombo),
             SmartFastCopy = FastCopyBox.IsChecked == true,
             ScrubMetadata = ScrubMetadataBox.IsChecked == true,
-            GifFps = GifFpsCombo.SelectedIndex == 1 ? 60 : 30,
-            GifMaxEdge = GifSizeCombo.SelectedIndex switch { 0 => 480, 2 => 1080, 3 => 0, _ => 720 },
+            GifFps = GifFpsCombo.SelectedIndex switch { 0 => 30, 1 => 50, _ => 60 },
+            GifMaxEdge = GifSizeCombo.SelectedIndex switch { 0 => 240, 1 => 360, 3 => 720, 4 => 1080, 5 => 0, _ => 480 },
+            GifCompression = GetComboText(GifCompressionCombo),
+            GifTargetBytes = GifTargetCombo.SelectedIndex switch { 1 => _info?.FileSize ?? 0, 2 => 5_000_000, 3 => 10_000_000, 4 => 15_000_000, 5 => 25_000_000, _ => 0 },
             GifLoop = GifLoopBox.IsChecked == true
         };
     }
@@ -641,22 +643,23 @@ public partial class MainWindow : Window
             var settings = GatherSettings();
             ExportProgress.Value = 0;
             ExportProgressText.Text = "0%";
-            StatusText.Text = gif ? "Preparing GIF palette…" : "Exporting…";
+            StatusText.Text = gif ? "Optimizing GIF…" : "Exporting…";
             var activeExport = _exportCts;
             var progress = new Progress<double>(p =>
             {
                 if (_exportCts != activeExport || _closing) return;
                 ExportProgress.Value = p;
                 ExportProgressText.Text = $"{p:0}%";
-                StatusText.Text = gif ? (p < 35 ? $"GIF palette… {p:0}%" : $"Rendering GIF… {p:0}%") : $"Exporting… {p:0}%";
+                StatusText.Text = gif ? $"Optimizing GIF… {p:0}%" : $"Exporting… {p:0}%";
             });
             await _exportService.ExportAsync(_info, settings, d.FileName, progress, activeExport.Token);
             ExportProgress.Value = 100;
             ExportProgressText.Text = "100%";
-            StatusText.Text = "Export complete: " + d.FileName;
+            var size = FormatBytes(new FileInfo(outputFullPath).Length);
+            StatusText.Text = $"Export complete ({size}): {d.FileName}";
             if (_closeAfterExport) return;
             System.Media.SystemSounds.Asterisk.Play();
-            var result = MessageBox.Show(this, "Export complete.\n\nOpen the output folder?", "ClipForge", MessageBoxButton.YesNo, MessageBoxImage.Information);
+            var result = MessageBox.Show(this, $"Export complete ({size}).\n\nOpen the output folder?", "ClipForge", MessageBoxButton.YesNo, MessageBoxImage.Information);
             if (result == MessageBoxResult.Yes)
             {
                 var explorer = new System.Diagnostics.ProcessStartInfo

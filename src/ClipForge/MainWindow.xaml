@@ -28,7 +28,7 @@
                     </Border>
                     <StackPanel VerticalAlignment="Center">
                         <TextBlock Text="ClipForge" FontSize="20" FontWeight="Bold"/>
-                        <TextBlock Text="v0.5.0 • quick editor" Style="{StaticResource MutedTextStyle}"/>
+                        <TextBlock Text="v0.5.1 • quick editor" Style="{StaticResource MutedTextStyle}"/>
                     </StackPanel>
                 </StackPanel>
 
@@ -310,18 +310,37 @@
                             <StackPanel x:Name="GifOptionsPanel" Visibility="Collapsed" Margin="0,0,0,10">
                                 <TextBlock Text="GIF frame rate" Style="{StaticResource FieldLabelStyle}"/>
                                 <ComboBox x:Name="GifFpsCombo" Margin="0,0,0,8">
-                                    <ComboBoxItem Content="30 FPS" IsSelected="True"/>
-                                    <ComboBoxItem Content="60 FPS"/>
+                                    <ComboBoxItem Content="30 FPS"/>
+                                    <ComboBoxItem Content="50 FPS (viewer compatible)"/>
+                                    <ComboBoxItem Content="60 FPS" IsSelected="True"/>
                                 </ComboBox>
                                 <TextBlock Text="GIF maximum edge" Style="{StaticResource FieldLabelStyle}"/>
                                 <ComboBox x:Name="GifSizeCombo" Margin="0,0,0,8">
-                                    <ComboBoxItem Content="480 px"/>
-                                    <ComboBoxItem Content="720 px" IsSelected="True"/>
+                                    <ComboBoxItem Content="240 px"/>
+                                    <ComboBoxItem Content="360 px"/>
+                                    <ComboBoxItem Content="480 px" IsSelected="True"/>
+                                    <ComboBoxItem Content="720 px"/>
                                     <ComboBoxItem Content="1080 px"/>
                                     <ComboBoxItem Content="Original"/>
                                 </ComboBox>
+                                <TextBlock Text="GIF compression" Style="{StaticResource FieldLabelStyle}"/>
+                                <ComboBox x:Name="GifCompressionCombo" Margin="0,0,0,8">
+                                    <ComboBoxItem Content="High quality"/>
+                                    <ComboBoxItem Content="Balanced"/>
+                                    <ComboBoxItem Content="Compact" IsSelected="True"/>
+                                    <ComboBoxItem Content="Maximum compression"/>
+                                </ComboBox>
+                                <TextBlock Text="GIF file-size limit" Style="{StaticResource FieldLabelStyle}"/>
+                                <ComboBox x:Name="GifTargetCombo" Margin="0,0,0,8">
+                                    <ComboBoxItem Content="No limit" IsSelected="True"/>
+                                    <ComboBoxItem Content="Match source file size"/>
+                                    <ComboBoxItem Content="5 MB"/>
+                                    <ComboBoxItem Content="10 MB"/>
+                                    <ComboBoxItem Content="15 MB"/>
+                                    <ComboBoxItem Content="25 MB"/>
+                                </ComboBox>
                                 <CheckBox x:Name="GifLoopBox" IsChecked="True" Content="Loop continuously"/>
-                                <TextBlock Text="GIF has no audio. 60 FPS can create large files; playback speed varies by viewer. Crop, trim and picture edits are included. Two-pass palette processing improves color quality."
+                                <TextBlock Text="GIF has no audio. A size limit can automatically reduce resolution, never the selected FPS or duration. Compact modes use fewer colors. Some viewers slow down 60 FPS GIFs; 50 FPS is more compatible."
                                            Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Margin="0,5,0,0"/>
                             </StackPanel>
                             <StackPanel x:Name="VideoOutputPanel">

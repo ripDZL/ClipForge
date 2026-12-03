@@ -36,7 +36,7 @@ try
     var info = await ProbeService.ProbeAsync(input);
     Check(info.HasAudio && info.Width == 320 && info.Height == 180, "Input fixture is invalid.");
     var service = new ExportService();
-    foreach (var fps in new[] { 30, 60 })
+    foreach (var fps in new[] { 30, 50, 60 })
     {
         var target = Path.Combine(root, $"animated {fps}.gif");
         await service.ExportAsync(info, new EditSettings {
@@ -55,6 +55,25 @@ try
         Check(stream.GetProperty("nb_read_frames").GetString() == fps.ToString(System.Globalization.CultureInfo.InvariantCulture), $"Wrong GIF frame count at {fps} FPS.");
         Console.WriteLine($"PASS: {fps} FPS GIF with crop and picture edits.");
     }
+
+    // Verify that an opt-in size cap reduces dimensions instead of truncating the clip.
+    var capped = Path.Combine(root, "capped.gif");
+    const long cap = 100_000;
+    await service.ExportAsync(info, new EditSettings {
+        End = TimeSpan.FromSeconds(1), GifFps = 60, GifMaxEdge = 480,
+        GifCompression = "Compact", GifTargetBytes = cap
+    }, capped, null, CancellationToken.None);
+    Check(new FileInfo(capped).Length <= cap, "GIF exceeded its size budget.");
+    var cappedJson = await Run(ffprobe, "-v", "error", "-min_delay", "0", "-count_frames",
+        "-show_entries", "stream=nb_read_frames,duration", "-of", "json", capped);
+    using (var cappedDoc = JsonDocument.Parse(cappedJson))
+    {
+        var stream = cappedDoc.RootElement.GetProperty("streams")[0];
+        Check(stream.GetProperty("nb_read_frames").GetString() == "60", "Size budget dropped frames.");
+        Check(Math.Abs(double.Parse(stream.GetProperty("duration").GetString()!, System.Globalization.CultureInfo.InvariantCulture) - 1) < 0.05,
+            "Size budget changed playback duration.");
+    }
+    Console.WriteLine("PASS: capped GIF retained 60 frames and duration.");
 
     var muted = Path.Combine(root, "muted.mp4");
     await service.ExportAsync(info, new EditSettings { End = info.Duration, Mute = true, ScrubMetadata = true }, muted, null, CancellationToken.None);
