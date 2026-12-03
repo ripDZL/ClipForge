@@ -12,7 +12,7 @@ $Publish = Join-Path $PublishRoot 'ClipForge-win-x64'
 $BuildLog = Join-Path $Root 'build-last.log'
 $MinimumSdk = [Version]'10.0.404'
 
-Write-Host 'ClipForge v0.5.0 - Audited Build + Publish' -ForegroundColor Cyan
+Write-Host 'ClipForge v0.5.1 - Audited Build + Publish' -ForegroundColor Cyan
 
 function Get-CompatibleDotNet10Sdk([string]$DotnetExe) {
     if (-not $DotnetExe -or -not (Test-Path -LiteralPath $DotnetExe)) { return $null }
@@ -40,7 +40,7 @@ if (-not $Sdk) {
 if (-not $Sdk) {
     throw @"
 A security-patched .NET 10 SDK was not found.
-ClipForge v0.5.0 requires .NET 10 SDK $MinimumSdk or newer in the 10.x line.
+ClipForge v0.5.1 requires .NET 10 SDK $MinimumSdk or newer in the 10.x line.
 Install the current .NET 10 SDK from Microsoft, then run Build.bat again.
 WinGet: winget install --id Microsoft.DotNet.SDK.10 --exact
 A Desktop Runtime alone cannot compile ClipForge.

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.1 — Compact GIF export
+
+- Add compact and maximum-compression palettes, balanced ordered dithering, and a high-quality preset.
+- Default GIF export to 60 FPS, 480 px maximum edge and Compact compression.
+- Add 240/360 px size options and 50 FPS compatibility mode.
+- Add optional source-size matching and fixed MB targets with adaptive spatial resizing; never lower FPS or shorten duration to fit.
+- Explicitly enable global palette and delta-frame encoding.
+- Report the actual exported file size and test capped GIF frame count and duration in CI.
+
 ## 0.5.0 — Animated GIF and export reliability
 
 - Add 30/60 FPS animated GIF output, configurable maximum edge, and loop option.

@@ -4,7 +4,7 @@
 
 ClipForge is a lightweight Windows video editor designed for fast, phone-style editing without the overhead of a full nonlinear editor. Open or drop a local video, make common edits, preview picture changes live, and export.
 
-> Current development version: **0.5.0**
+> Current development version: **0.5.1**
 
 ## Current features
 
@@ -22,7 +22,7 @@ ClipForge is a lightweight Windows video editor designed for fast, phone-style e
 - Double-click editable sliders to reset to defaults
 - Original/4K/1440p/1080p/720p output presets
 - Original/60/30/24 FPS video presets
-- Animated GIF export: 30 or 60 FPS, 480/720/1080 px maximum edge or original size, looping or single playback, two-pass color palette
+- Animated GIF export: 30/50/60 FPS, 240/360/480/720/1080 px maximum edge or original size, looping or single playback, four compression presets and optional file-size target
 - Automatic H.264 (tries NVENC then CPU), NVIDIA H.264, NVIDIA HEVC, NVIDIA AV1, or CPU H.264
 - Quality presets for speed, balanced use, maximum quality, and smaller files
 - Smart stream-copy when re-encoding is unnecessary
@@ -86,9 +86,20 @@ The script securely provisions the pinned FFmpeg dependency if needed.
 
 ## Animated GIF export
 
-Choose **Animated GIF** in Output → Format, choose 30 or 60 FPS and a maximum edge (720 px by default), choose whether to loop, and click **EXPORT GIF**. The selected trim, crop, rotation, flip and picture adjustments are applied. GIF does not contain audio, and the video-only encoder, resolution, frame-rate and fast-copy controls are hidden.
+Choose **Animated GIF** in Output → Format. The new default is 60 FPS, Compact compression and a 480 px maximum edge. Select a larger edge or higher-quality compression to retain more image detail.
 
-GIF export uses two FFmpeg passes: a global palette and a dithered render. It is CPU-based, with temporary palette cleanup and cancellation. GIF's 10 ms frame-delay granularity means that 30/60 FPS are approximate timing targets; some viewers clamp short delays. GIF is limited to 256 palette colors and high resolutions or long 60 FPS clips can produce very large files. Export to MP4 for full-color, compact, smooth playback.
+| Compression | Palette size (including transparency) | Dithering |
+|---|---:|---|
+| High quality | 256 | Sierra |
+| Balanced | 128 | Ordered Bayer |
+| Compact | 64 | None |
+| Maximum compression | 32 | None |
+
+Choose **Match source file size** or a 5/10/15/25 MB limit if file size matters. The size limit is measured in bytes (1 MB = 1,000,000 bytes for numeric presets). ClipForge retries at progressively smaller dimensions, from the original video each time, until the limit is met. It never reduces the selected FPS or truncates the clip to meet a size limit. If the limit cannot be met within eight attempts at a reasonable minimum edge, export fails without replacing the destination. With No limit, the selected maximum edge is respected without retries.
+
+GIF always omits audio and source container metadata. Trim, crop, rotation, flip and picture adjustments still apply. The two-pass global palette, delta frames and optional reduced palettes improve compression; fewer colors can produce banding. File size depends heavily on scene movement, resolution, duration and colors.
+
+GIF stores frame delays in 10 ms increments. A 60 FPS target uses alternating quantized delays; some players clamp 10 ms delays and play it more slowly. **50 FPS** uses exact 20 ms delays and is typically more compatible. A 60 FPS GIF retains the selected frame cadence but cannot guarantee video-like timing across all viewers. Use MP4 for reliable video playback and much better compression.
 
 ## Privacy scrub
 
