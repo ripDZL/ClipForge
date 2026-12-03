@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0 — Animated GIF and export reliability
+
+- Add 30/60 FPS animated GIF output, configurable maximum edge, and loop option.
+- Generate a global palette then render with dithering, preserving trim/crop/rotation/picture edits.
+- Skip encoder discovery for GIF and stream-copy paths; Automatic H.264 retries CPU if NVENC fails.
+- Harden cancellation, trim validation, long-duration timestamps and native playback callback dispatch.
+- Correct crop coordinates for common phone display rotation and prevent concurrent source loading/export.
+- Move to .NET 10 LTS (SDK 10.0.404 baseline) and add a Windows CI export smoke test.
+
 ## 0.4.3 — CI package-audit fix
 
 - Fixed the Windows build workflow by removing the unsupported `--no-restore` option from `dotnet list package --vulnerable --include-transitive` under .NET 8.

@@ -24,14 +24,18 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up patched .NET 8
+      - name: Set up patched .NET 10
         uses: actions/setup-dotnet@v6.0.0
         with:
-          dotnet-version: 8.0.423
+          dotnet-version: 10.0.404
 
       - name: Build, audit, and publish ClipForge
         shell: powershell
         run: .\scripts\Build-ClipForge.ps1
+
+      - name: Exercise actual media export pipeline
+        shell: powershell
+        run: dotnet run --project .\tests\ClipForge.ExportSmoke\ClipForge.ExportSmoke.csproj -c Release
 
       - name: Upload Windows x64 package
         uses: actions/upload-artifact@v7.0.1

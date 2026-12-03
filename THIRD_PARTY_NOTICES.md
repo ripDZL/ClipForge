@@ -23,7 +23,7 @@ Gyan's build page states that its static builds are GPLv3. Binary redistributors
 
 ## .NET
 
-ClipForge targets Microsoft .NET 8 / WPF and publishes a self-contained runtime for Windows x64.
+ClipForge targets Microsoft .NET 10 / WPF and publishes a self-contained runtime for Windows x64.
 
 ## Project license
 

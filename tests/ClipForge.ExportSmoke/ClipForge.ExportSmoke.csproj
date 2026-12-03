@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/ClipForge/Models/*.cs" Link="Models/%(Filename)%(Extension)" />
+    <Compile Include="../../src/ClipForge/Services/*.cs" Link="Services/%(Filename)%(Extension)" />
+    <Content Include="../../src/ClipForge/Tools/ffmpeg/bin/*.exe" Link="Tools/ffmpeg/bin/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

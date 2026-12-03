@@ -19,10 +19,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up patched .NET 8
+      - name: Set up patched .NET 10
         uses: actions/setup-dotnet@v6.0.0
         with:
-          dotnet-version: 8.0.423
+          dotnet-version: 10.0.404
 
       - name: Restore with NuGet audit enabled
         shell: powershell
@@ -30,7 +30,7 @@ jobs:
 
       - name: Report vulnerable direct and transitive packages
         shell: powershell
-        run: dotnet list .\src\ClipForge\ClipForge.csproj package --vulnerable --include-transitive
+        run: dotnet package list --project .\src\ClipForge\ClipForge.csproj --vulnerable --include-transitive --no-restore
 
       - name: Compile audited source
         shell: powershell

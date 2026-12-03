@@ -10,16 +10,16 @@ $NuGetConfig = Join-Path $Root 'NuGet.config'
 $PublishRoot = Join-Path $Root 'publish'
 $Publish = Join-Path $PublishRoot 'ClipForge-win-x64'
 $BuildLog = Join-Path $Root 'build-last.log'
-$MinimumSdk = [Version]'8.0.423'
+$MinimumSdk = [Version]'10.0.404'
 
-Write-Host 'ClipForge v0.4.3 - Audited Build + Publish' -ForegroundColor Cyan
+Write-Host 'ClipForge v0.5.0 - Audited Build + Publish' -ForegroundColor Cyan
 
-function Get-CompatibleDotNet8Sdk([string]$DotnetExe) {
+function Get-CompatibleDotNet10Sdk([string]$DotnetExe) {
     if (-not $DotnetExe -or -not (Test-Path -LiteralPath $DotnetExe)) { return $null }
     try {
         $versions = @()
         foreach ($line in (& $DotnetExe --list-sdks 2>$null)) {
-            if ($line -match '^(8\.\d+\.\d+)') {
+            if ($line -match '^(10\.\d+\.\d+)') {
                 try { $versions += [Version]$Matches[1] } catch { }
             }
         }
@@ -30,18 +30,20 @@ function Get-CompatibleDotNet8Sdk([string]$DotnetExe) {
 
 $dotnetCmd = Get-Command dotnet.exe -ErrorAction SilentlyContinue
 $DotnetPath = if ($dotnetCmd) { $dotnetCmd.Source } else { $null }
-$Sdk = Get-CompatibleDotNet8Sdk $DotnetPath
+$Sdk = Get-CompatibleDotNet10Sdk $DotnetPath
 if (-not $Sdk) {
     $candidate = 'C:\Program Files\dotnet\dotnet.exe'
-    $candidateSdk = Get-CompatibleDotNet8Sdk $candidate
+    $candidateSdk = Get-CompatibleDotNet10Sdk $candidate
     if ($candidateSdk) { $DotnetPath = $candidate; $Sdk = $candidateSdk }
 }
 
 if (-not $Sdk) {
     throw @"
-A security-patched .NET 8 SDK was not found.
-ClipForge v0.4.3 requires .NET 8 SDK $MinimumSdk or newer in the 8.x line.
-Install the current .NET 8 SDK from Microsoft, then run Build.bat again.
+A security-patched .NET 10 SDK was not found.
+ClipForge v0.5.0 requires .NET 10 SDK $MinimumSdk or newer in the 10.x line.
+Install the current .NET 10 SDK from Microsoft, then run Build.bat again.
+WinGet: winget install --id Microsoft.DotNet.SDK.10 --exact
+A Desktop Runtime alone cannot compile ClipForge.
 The build intentionally no longer downloads and executes a remote installer script.
 "@
 }
@@ -51,7 +53,10 @@ $env:DOTNET_NOLOGO = '1'
 $env:DOTNET_CLI_UI_LANGUAGE = 'en-US'
 Set-Location -LiteralPath $Root
 
-Write-Host "Using .NET SDK: $Sdk" -ForegroundColor Green
+$SelectedSdk = & $DotnetPath --version
+if ($LASTEXITCODE -ne 0) { throw 'Unable to resolve the SDK selected by global.json.' }
+if ([Version]$SelectedSdk -lt $MinimumSdk -or [Version]$SelectedSdk -ge [Version]'11.0') { throw "Unexpected SDK: $SelectedSdk" }
+Write-Host "Using .NET SDK: $SelectedSdk" -ForegroundColor Green
 
 if (-not $SkipFFmpeg) {
     & (Join-Path $PSScriptRoot 'Setup-FFmpeg.ps1')
@@ -70,13 +75,14 @@ function Invoke-DotNetStep([string]$Name, [string[]]$Arguments) {
 }
 
 Invoke-DotNetStep 'Restoring NuGet packages with vulnerability audit...' @(
-    'restore', $Project, '-r', 'win-x64', '--configfile', $NuGetConfig
+    'restore', $Project, '-r', 'win-x64', '-p:SelfContained=true', '--configfile', $NuGetConfig
 )
 
 Write-Host 'Dependency vulnerability report...'
-$packageAudit = & $DotnetPath list $Project package --vulnerable --include-transitive 2>&1
+$packageAudit = & $DotnetPath package list --project $Project --vulnerable --include-transitive --no-restore 2>&1
+$packageAuditExitCode = $LASTEXITCODE
 $packageAudit | Tee-Object -FilePath $BuildLog -Append | ForEach-Object { Write-Host $_ }
-if ($LASTEXITCODE -ne 0) { throw 'NuGet vulnerability inspection failed. See build-last.log.' }
+if ($packageAuditExitCode -ne 0) { throw 'NuGet vulnerability inspection failed. See build-last.log.' }
 
 Invoke-DotNetStep 'Compiling Release x64...' @('build', $Project, '-c', 'Release', '-r', 'win-x64', '--no-restore')
 Invoke-DotNetStep 'Publishing self-contained x64 build...' @(

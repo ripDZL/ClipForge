@@ -4,7 +4,7 @@
 
 ClipForge is a lightweight Windows video editor designed for fast, phone-style editing without the overhead of a full nonlinear editor. Open or drop a local video, make common edits, preview picture changes live, and export.
 
-> Current development version: **0.4.3**
+> Current development version: **0.5.0**
 
 ## Current features
 
@@ -21,8 +21,9 @@ ClipForge is a lightweight Windows video editor designed for fast, phone-style e
 - Brightness, contrast, and saturation with **live preview**
 - Double-click editable sliders to reset to defaults
 - Original/4K/1440p/1080p/720p output presets
-- Original/60/30/24 FPS presets
-- Automatic H.264, NVIDIA H.264, NVIDIA HEVC, NVIDIA AV1, or CPU H.264
+- Original/60/30/24 FPS video presets
+- Animated GIF export: 30 or 60 FPS, 480/720/1080 px maximum edge or original size, looping or single playback, two-pass color palette
+- Automatic H.264 (tries NVENC then CPU), NVIDIA H.264, NVIDIA HEVC, NVIDIA AV1, or CPU H.264
 - Quality presets for speed, balanced use, maximum quality, and smaller files
 - Smart stream-copy when re-encoding is unnecessary
 - Optional **metadata / EXIF privacy scrub** on export
@@ -32,7 +33,7 @@ ClipForge is a lightweight Windows video editor designed for fast, phone-style e
 
 ## Security baseline
 
-Version 0.4.3 hardens the media and build pipeline:
+ClipForge hardens the media and build pipeline:
 
 - FFmpeg and ffprobe are executed **only from ClipForge's app-local tools directory**, never from the working directory or `PATH`.
 - Native DLL search is hardened before LibVLC initialization so the working directory/PATH are excluded from implicit DLL resolution.
@@ -49,7 +50,7 @@ Version 0.4.3 hardens the media and build pipeline:
 
 ## Build on Windows 10/11
 
-1. Install **.NET 8 SDK 8.0.423 or newer in the 8.x line** from Microsoft.
+1. Install **.NET 10 SDK 10.0.404 or newer in the 10.x line** from Microsoft.
 2. Clone or download this repository.
 3. Double-click `Build.bat`.
 4. On the first build, ClipForge downloads the pinned FFmpeg Essentials archive, verifies its SHA-256, then extracts it.
@@ -71,7 +72,7 @@ publish\ClipForge-win-x64.zip.sha256
 
 Earlier development builds downloaded and executed Microsoft's `dotnet-install.ps1` automatically. The audited build deliberately removes that behavior: bootstrap scripts should not silently download and execute a moving remote PowerShell program.
 
-The project pins the current security-patched .NET 8 SDK baseline in `global.json`. `.NET 8` reaches end of support in November 2026, so migrating ClipForge to .NET 10 LTS is on the near-term maintenance list.
+The project pins the .NET 10 LTS SDK baseline in `global.json`. .NET 8 reached end of support on November 10, 2026. Install the SDK with `winget install --id Microsoft.DotNet.SDK.10 --exact`, or use the self-contained artifact without installing an SDK.
 
 ## Run from source
 
@@ -82,6 +83,12 @@ Run-Source.bat
 ```
 
 The script securely provisions the pinned FFmpeg dependency if needed.
+
+## Animated GIF export
+
+Choose **Animated GIF** in Output → Format, choose 30 or 60 FPS and a maximum edge (720 px by default), choose whether to loop, and click **EXPORT GIF**. The selected trim, crop, rotation, flip and picture adjustments are applied. GIF does not contain audio, and the video-only encoder, resolution, frame-rate and fast-copy controls are hidden.
+
+GIF export uses two FFmpeg passes: a global palette and a dithered render. It is CPU-based, with temporary palette cleanup and cancellation. GIF's 10 ms frame-delay granularity means that 30/60 FPS are approximate timing targets; some viewers clamp short delays. GIF is limited to 256 palette colors and high resolutions or long 60 FPS clips can produce very large files. Export to MP4 for full-color, compact, smooth playback.
 
 ## Privacy scrub
 
@@ -96,6 +103,10 @@ Metadata removal can still use Smart Fast Copy when no video processing requires
 When no video filters or audio-volume processing are required, ClipForge can copy the compressed stream rather than re-encode it. This makes operations such as removing audio or metadata very fast.
 
 A trim made with Fast Copy may align to codec keyframes. Disable Fast Copy when frame-accurate trim points matter more than export speed.
+
+## Export regression tests
+
+After FFmpeg setup, run `dotnet run --project tests/ClipForge.ExportSmoke/ClipForge.ExportSmoke.csproj -c Release`. The Windows build workflow runs this synthetic-media test before uploading artifacts.
 
 ## Source layout
 
