@@ -16,7 +16,7 @@ public sealed class ExportService
     private const string AllowedInputProtocols = "file,crypto,data";
     private static readonly HashSet<string> SupportedOutputExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".mp4", ".mkv"
+        ".mp4", ".mkv", ".gif"
     };
 
     private readonly SemaphoreSlim _encoderGate = new(1, 1);
@@ -105,136 +105,208 @@ public sealed class ExportService
 
         var outExt = Path.GetExtension(outputFullPath);
         if (!SupportedOutputExtensions.Contains(outExt))
-            throw new InvalidOperationException("ClipForge currently exports only .mp4 and .mkv files.");
+            throw new InvalidOperationException("Choose an MP4, MKV or GIF output file.");
 
         var outputDirectory = Path.GetDirectoryName(outputFullPath);
         if (string.IsNullOrWhiteSpace(outputDirectory) || !Directory.Exists(outputDirectory))
             throw new DirectoryNotFoundException("The selected output folder does not exist.");
 
-        var duration = s.End > s.Start ? s.End - s.Start : info.Duration - s.Start;
-        if (duration <= TimeSpan.Zero) throw new InvalidOperationException("The trim end must be after the trim start.");
+        cancellationToken.ThrowIfCancellationRequested();
         if (s.Start < TimeSpan.Zero || s.Start >= info.Duration)
             throw new InvalidOperationException("The trim start is outside the source video.");
-        if (s.End > info.Duration + TimeSpan.FromMilliseconds(50))
-            throw new InvalidOperationException("The trim end is outside the source video.");
+        if (s.End <= s.Start || s.End > info.Duration + TimeSpan.FromMilliseconds(50))
+            throw new InvalidOperationException("Choose a trim end after the start and within the source video.");
+        var duration = (s.End > info.Duration ? info.Duration : s.End) - s.Start;
+        if (duration <= TimeSpan.Zero) throw new InvalidOperationException("The selected trim is empty.");
 
-        var encoderListing = await DetectEncodersAsync(cancellationToken);
-        var filters = BuildVideoFilters(info, s);
-        bool audioNeedsEncode = !s.Mute && Math.Abs(s.Volume - 1.0) > 0.001;
-        bool canStreamCopyVideo = filters.Count == 0;
-        bool trimmed = s.Start > TimeSpan.Zero || s.End < info.Duration - TimeSpan.FromMilliseconds(50);
-        var inExt = Path.GetExtension(info.Path).ToLowerInvariant();
-        bool sameContainer = string.Equals(inExt, outExt, StringComparison.OrdinalIgnoreCase);
-        bool streamCopy = s.SmartFastCopy && canStreamCopyVideo && !audioNeedsEncode && sameContainer && s.Encoder == "Automatic (H.264)";
+        bool gif = outExt.Equals(".gif", StringComparison.OrdinalIgnoreCase);
+        var filters = BuildVideoFilters(info, s, gif);
+        bool trimmed = s.Start > TimeSpan.Zero || s.End < info.Duration - TimeSpan.FromMilliseconds(1);
+        bool audioNeedsEncode = !s.Mute && info.HasAudio && Math.Abs(s.Volume - 1.0) > 0.001;
+        bool streamCopy = !gif && s.SmartFastCopy && filters.Count == 0 && !audioNeedsEncode &&
+            string.Equals(Path.GetExtension(info.Path), outExt, StringComparison.OrdinalIgnoreCase) &&
+            s.Encoder == "Automatic (H.264)";
 
-        // H.264/HEVC/AV1 output pixel formats require even dimensions. If a user
-        // forces a re-encode of an odd-sized source without another crop/scale,
-        // remove at most one edge pixel instead of letting FFmpeg fail late.
-        if (!streamCopy && s.CropMode == "None" && s.Resolution == "Original" &&
+        if (!gif && !streamCopy && s.CropMode == "None" && s.Resolution == "Original" &&
             (((info.Width & 1) != 0) || ((info.Height & 1) != 0)))
-        {
             filters.Add("crop=trunc(iw/2)*2:trunc(ih/2)*2");
+
+        var tempOutput = Path.Combine(outputDirectory,
+            $".{Path.GetFileNameWithoutExtension(outputFullPath)}.{Guid.NewGuid():N}.clipforge-partial{outExt}");
+        var encoderListing = gif || streamCopy ? string.Empty : await DetectEncodersAsync(cancellationToken);
+
+        ProcessStartInfo VideoCommand(bool forceCpu)
+        {
+            var psi = NewCommand(ffmpeg);
+            if (s.Start > TimeSpan.Zero) Add(psi, "-ss", FormatTime(s.Start));
+            Add(psi, "-protocol_whitelist", AllowedInputProtocols, "-i", inputFullPath);
+            if (trimmed) Add(psi, "-t", FormatTime(duration));
+            Add(psi, "-map", "0:v:0");
+            if (!s.Mute && info.HasAudio) Add(psi, "-map", "0:a:0?");
+            if (s.ScrubMetadata) AddPrivacyMetadataArguments(psi);
+            if (streamCopy)
+            {
+                Add(psi, "-c:v", "copy");
+                if (s.Mute || !info.HasAudio) Add(psi, "-an");
+                else Add(psi, "-c:a", "copy");
+                if (trimmed) Add(psi, "-avoid_negative_ts", "make_zero");
+            }
+            else
+            {
+                if (filters.Count > 0) Add(psi, "-vf", string.Join(',', filters));
+                AddEncoderArguments(psi, s, encoderListing, forceCpu);
+                if (s.Mute || !info.HasAudio) Add(psi, "-an");
+                else
+                {
+                    if (audioNeedsEncode)
+                        Add(psi, "-af", $"volume={Math.Clamp(s.Volume, 0, 2).ToString("0.###", CultureInfo.InvariantCulture)}");
+                    Add(psi, "-c:a", "aac", "-b:a", "192k");
+                }
+            }
+            if (outExt.Equals(".mp4", StringComparison.OrdinalIgnoreCase)) Add(psi, "-movflags", "+faststart");
+            Add(psi, "-progress", "pipe:2", "-nostats", tempOutput);
+            return psi;
         }
 
-        var tempOutput = Path.Combine(
-            outputDirectory,
-            $".{Path.GetFileNameWithoutExtension(outputFullPath)}.{Guid.NewGuid():N}.clipforge-partial{outExt}");
-
-        var psi = new ProcessStartInfo
+        try
         {
-            FileName = ffmpeg,
+            if (gif)
+                await ExportGifAsync(ffmpeg, inputFullPath, s, duration, filters, tempOutput, progress, cancellationToken);
+            else
+            {
+                var psi = VideoCommand(false);
+                try
+                {
+                    await RunProcessAsync(psi, duration, 0, 99, progress, cancellationToken);
+                }
+                catch (InvalidOperationException gpuError) when (
+                    s.Encoder == "Automatic (H.264)" && psi.ArgumentList.Contains("h264_nvenc") &&
+                    !cancellationToken.IsCancellationRequested)
+                {
+                    // Encoder registration is not a guarantee of working hardware.
+                    TryDeletePartialOutput(tempOutput);
+                    progress?.Report(0);
+                    try
+                    {
+                        await RunProcessAsync(VideoCommand(true), duration, 0, 99, progress, cancellationToken);
+                    }
+                    catch (InvalidOperationException cpuError)
+                    {
+                        throw new InvalidOperationException("Automatic GPU export and CPU fallback both failed.\n\nGPU: " +
+                            gpuError.Message + "\n\nCPU: " + cpuError.Message, cpuError);
+                    }
+                }
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            var tempInfo = new FileInfo(tempOutput);
+            if (!tempInfo.Exists || tempInfo.Length <= 0)
+                throw new InvalidOperationException("FFmpeg reported success but did not produce a valid output file.");
+            File.Move(tempOutput, outputFullPath, overwrite: true);
+            progress?.Report(100);
+        }
+        finally { TryDeletePartialOutput(tempOutput); }
+    }
+
+    private async Task ExportGifAsync(string ffmpeg, string inputPath, EditSettings s, TimeSpan duration,
+        List<string> filters, string tempOutput, IProgress<double>? progress, CancellationToken token)
+    {
+        if (s.GifFps is not (30 or 60))
+            throw new InvalidOperationException("GIF frame rate must be 30 or 60 FPS.");
+        if (s.GifMaxEdge is not (0 or 480 or 720 or 1080))
+            throw new InvalidOperationException("Invalid GIF size preset.");
+        if (s.GifMaxEdge > 0)
+        {
+            var edge = s.GifMaxEdge.ToString(CultureInfo.InvariantCulture);
+            filters.Add($"scale=w='min(iw,{edge})':h='min(ih,{edge})':force_original_aspect_ratio=decrease:flags=lanczos");
+        }
+        filters.Add("fps=" + s.GifFps.ToString(CultureInfo.InvariantCulture));
+        var chain = string.Join(',', filters);
+        // Two passes avoid buffering the entire decoded clip in a split graph.
+        var scratch = Path.Combine(Path.GetTempPath(), "ClipForge-GIF-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(scratch);
+        var palettePath = Path.Combine(scratch, "palette.png");
+        try
+        {
+            ProcessStartInfo GifInput()
+            {
+                var psi = NewCommand(ffmpeg);
+                if (s.Start > TimeSpan.Zero) Add(psi, "-ss", FormatTime(s.Start));
+                Add(psi, "-t", FormatTime(duration), "-protocol_whitelist", AllowedInputProtocols, "-i", inputPath);
+                return psi;
+            }
+            var palette = GifInput();
+            Add(palette, "-map", "0:v:0", "-an", "-vf", chain + ",palettegen=stats_mode=full",
+                "-frames:v", "1", "-update", "1", "-progress", "pipe:2", "-nostats", palettePath);
+            progress?.Report(0);
+            await RunProcessAsync(palette, duration, 0, 35, progress, token);
+            if (!File.Exists(palettePath)) throw new InvalidOperationException("GIF palette generation produced no image.");
+            progress?.Report(35);
+
+            var render = GifInput();
+            Add(render, "-protocol_whitelist", AllowedInputProtocols, "-i", palettePath,
+                "-filter_complex", "[0:v:0]" + chain + "[v];[v][1:v:0]paletteuse=dither=sierra2_4a:diff_mode=rectangle[gif]",
+                "-map", "[gif]", "-an", "-map_metadata", "-1", "-map_chapters", "-1",
+                "-loop", s.GifLoop ? "0" : "-1", "-fps_mode", "passthrough",
+                "-progress", "pipe:2", "-nostats", tempOutput);
+            await RunProcessAsync(render, duration, 35, 99, progress, token);
+        }
+        finally
+        {
+            try { Directory.Delete(scratch, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    private static ProcessStartInfo NewCommand(string ffmpeg)
+    {
+        var psi = new ProcessStartInfo(ffmpeg)
+        {
             UseShellExecute = false,
             RedirectStandardError = true,
             CreateNoWindow = true
         };
+        Add(psi, "-hide_banner", "-nostdin", "-n");
+        return psi;
+    }
 
-        Add(psi, "-hide_banner", "-nostdin", "-y");
-        if (s.Start > TimeSpan.Zero) Add(psi, "-ss", FormatTime(s.Start));
-        Add(psi, "-protocol_whitelist", AllowedInputProtocols, "-i", inputFullPath);
-        if (trimmed) Add(psi, "-t", FormatTime(duration));
-        Add(psi, "-map", "0:v:0");
-        if (!s.Mute && info.HasAudio) Add(psi, "-map", "0:a:0?");
-
-        if (s.ScrubMetadata) AddPrivacyMetadataArguments(psi);
-
-        if (streamCopy)
-        {
-            Add(psi, "-c:v", "copy");
-            if (s.Mute || !info.HasAudio) Add(psi, "-an");
-            else Add(psi, "-c:a", "copy");
-            if (trimmed) Add(psi, "-avoid_negative_ts", "make_zero");
-        }
-        else
-        {
-            if (filters.Count > 0) Add(psi, "-vf", string.Join(',', filters));
-            AddEncoderArguments(psi, s, encoderListing);
-            if (s.Mute || !info.HasAudio)
-            {
-                Add(psi, "-an");
-            }
-            else
-            {
-                if (audioNeedsEncode)
-                    Add(psi, "-af", $"volume={Math.Clamp(s.Volume, 0, 2).ToString("0.###", CultureInfo.InvariantCulture)}");
-                Add(psi, "-c:a", "aac", "-b:a", "192k");
-            }
-
-            if (outExt.Equals(".mp4", StringComparison.OrdinalIgnoreCase)) Add(psi, "-movflags", "+faststart");
-        }
-
-        Add(psi, "-progress", "pipe:2", "-nostats", tempOutput);
-
-        _process = new Process { StartInfo = psi, EnableRaisingEvents = true };
-        var stderr = new List<string>();
+    private async Task RunProcessAsync(ProcessStartInfo psi, TimeSpan duration, double from, double to,
+        IProgress<double>? progress, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        using var process = new Process { StartInfo = psi };
+        var stderr = new Queue<string>();
+        _process = process;
         try
         {
-            _process.Start();
-            while (!_process.StandardError.EndOfStream)
+            if (!process.Start()) throw new InvalidOperationException("Could not start FFmpeg.");
+            using var registration = token.Register(() => TryKill(process));
+            double last = from;
+            while (await process.StandardError.ReadLineAsync(token) is { } line)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var line = await _process.StandardError.ReadLineAsync(cancellationToken);
-                if (line is null) break;
-                stderr.Add(line);
-                if (stderr.Count > 120) stderr.RemoveAt(0);
-                if (line.StartsWith("out_time=", StringComparison.Ordinal) &&
-                    TimeSpan.TryParse(line.AsSpan(9), CultureInfo.InvariantCulture, out var outTime))
+                stderr.Enqueue(line);
+                if (stderr.Count > 120) stderr.Dequeue();
+                if (line.StartsWith("out_time_us=", StringComparison.Ordinal) &&
+                    long.TryParse(line.AsSpan(12), NumberStyles.Integer, CultureInfo.InvariantCulture, out var us))
                 {
-                    progress?.Report(Math.Clamp(outTime.TotalMilliseconds / duration.TotalMilliseconds * 100.0, 0, 100));
+                    var value = from + (to - from) * Math.Clamp(us / (duration.TotalSeconds * 1_000_000.0), 0, 1);
+                    if (value >= last + 0.5) { last = value; progress?.Report(value); }
                 }
             }
-
-            await _process.WaitForExitAsync(cancellationToken);
-            if (_process.ExitCode != 0)
+            await process.WaitForExitAsync(token);
+            token.ThrowIfCancellationRequested();
+            if (process.ExitCode != 0)
                 throw new InvalidOperationException("FFmpeg export failed.\n\n" + string.Join(Environment.NewLine, stderr.TakeLast(30)));
-
-            var tempInfo = new FileInfo(tempOutput);
-            if (!tempInfo.Exists || tempInfo.Length <= 0)
-                throw new InvalidOperationException("FFmpeg reported success but did not produce a valid output file.");
-
-            // Commit only after a successful export. Existing destination files are
-            // replaced at the end, so a failed/cancelled export cannot destroy them.
-            File.Move(tempOutput, outputFullPath, overwrite: true);
-            progress?.Report(100);
-        }
-        catch (OperationCanceledException)
-        {
-            Cancel();
-            TryDeletePartialOutput(tempOutput);
-            throw;
         }
         catch
         {
-            TryDeletePartialOutput(tempOutput);
+            TryKill(process);
+            try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
             throw;
         }
-        finally
-        {
-            _process?.Dispose();
-            _process = null;
-        }
+        finally { _process = null; }
     }
 
-    private static List<string> BuildVideoFilters(VideoInfo info, EditSettings s)
+    private static List<string> BuildVideoFilters(VideoInfo info, EditSettings s, bool gif)
     {
         var filters = new List<string>();
         switch (s.CropMode)
@@ -268,7 +340,7 @@ public sealed class ExportService
         if (s.FlipHorizontal) filters.Add("hflip");
         if (s.FlipVertical) filters.Add("vflip");
 
-        switch (s.Resolution)
+        if (!gif) switch (s.Resolution)
         {
             case "2160p (4K)": filters.Add("scale=-2:2160:flags=lanczos"); break;
             case "1440p": filters.Add("scale=-2:1440:flags=lanczos"); break;
@@ -276,7 +348,7 @@ public sealed class ExportService
             case "720p": filters.Add("scale=-2:720:flags=lanczos"); break;
         }
 
-        if (s.FrameRate is "60 FPS" or "30 FPS" or "24 FPS")
+        if (!gif && s.FrameRate is ("60 FPS" or "30 FPS" or "24 FPS"))
             filters.Add("fps=" + s.FrameRate.Split(' ')[0]);
 
         var brightness = Math.Clamp(s.Brightness, -1.0, 1.0);
@@ -292,12 +364,15 @@ public sealed class ExportService
         return filters;
     }
 
-    private static (int x, int y, int width, int height) NormalizeCustomCrop(VideoInfo info, EditSettings s)
+    internal static (int x, int y, int width, int height) NormalizeCustomCrop(VideoInfo info, EditSettings s)
     {
-        int maxWidth = Math.Max(2, info.Width);
-        int maxHeight = Math.Max(2, info.Height);
+        if (info.Width < 2 || info.Height < 2) throw new InvalidOperationException("Source is too small to crop.");
+        int maxWidth = info.Width;
+        int maxHeight = info.Height;
         int x = Math.Clamp(s.CropX, 0, Math.Max(0, maxWidth - 2));
         int y = Math.Clamp(s.CropY, 0, Math.Max(0, maxHeight - 2));
+        x -= x & 1;
+        y -= y & 1;
         int width = Math.Clamp(s.CropWidth, 2, maxWidth - x);
         int height = Math.Clamp(s.CropHeight, 2, maxHeight - y);
 
@@ -308,10 +383,10 @@ public sealed class ExportService
         return (x, y, width, height);
     }
 
-    private static void AddEncoderArguments(ProcessStartInfo psi, EditSettings s, string availableEncoders)
+    private static void AddEncoderArguments(ProcessStartInfo psi, EditSettings s, string availableEncoders, bool forceCpu)
     {
         bool Has(string name) => availableEncoders.Contains(name, StringComparison.OrdinalIgnoreCase);
-        var encoder = s.Encoder switch
+        var encoder = forceCpu ? "libx264" : s.Encoder switch
         {
             "NVIDIA H.264" => Has("h264_nvenc") ? "h264_nvenc" : throw new InvalidOperationException("NVIDIA H.264 NVENC is not available in this FFmpeg build or on this system."),
             "NVIDIA HEVC" => Has("hevc_nvenc") ? "hevc_nvenc" : throw new InvalidOperationException("NVIDIA HEVC NVENC is not available in this FFmpeg build or on this system."),
@@ -400,7 +475,7 @@ public sealed class ExportService
     }
 
     private static int Even(int n) => Math.Max(2, n - (n & 1));
-    private static string FormatTime(TimeSpan t) => t.ToString(@"hh\:mm\:ss\.fff", CultureInfo.InvariantCulture);
+    private static string FormatTime(TimeSpan t) => t.TotalSeconds.ToString("0.######", CultureInfo.InvariantCulture);
     private static void Add(ProcessStartInfo psi, params string[] args)
     {
         foreach (var arg in args) psi.ArgumentList.Add(arg);

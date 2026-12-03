@@ -88,9 +88,25 @@ public static class ProbeService
 
             var width = GetInt(video.Value, "width");
             var height = GetInt(video.Value, "height");
+            double rotation = 0;
+            if (video.Value.TryGetProperty("side_data_list", out var sideData) && sideData.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var entry in sideData.EnumerateArray())
+                {
+                    if (entry.TryGetProperty("rotation", out _))
+                    {
+                        rotation = ParseDouble(entry, "rotation");
+                        break;
+                    }
+                }
+            }
+            if (rotation == 0 && video.Value.TryGetProperty("tags", out var tags))
+                rotation = ParseDouble(tags, "rotate");
+            if (double.IsFinite(rotation) && Math.Abs(Math.Abs(rotation % 180) - 90) < 0.01)
+                (width, height) = (height, width);
             if (width <= 0 || height <= 0)
                 throw new InvalidOperationException("The video dimensions could not be determined safely.");
-            if (duration <= 0 || double.IsNaN(duration) || double.IsInfinity(duration))
+            if (duration <= 0 || !double.IsFinite(duration) || duration >= TimeSpan.MaxValue.TotalSeconds)
                 throw new InvalidOperationException("The video duration could not be determined safely.");
 
             return new VideoInfo

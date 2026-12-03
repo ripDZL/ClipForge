@@ -34,6 +34,9 @@ public partial class MainWindow : Window
     private VideoInfo? _info;
     private string? _inputPath;
     private bool _seeking;
+    private bool _loading;
+    private bool _closing;
+    private bool _closeAfterExport;
     private bool _updatingTrim;
     private bool _cropDragging;
     private Point _cropStart;
@@ -45,18 +48,50 @@ public partial class MainWindow : Window
         _player = new VlcMediaPlayer(_libVlc);
         VideoView.Loaded += (_, _) => VideoView.MediaPlayer = _player;
 
-        _player.TimeChanged += (_, e) => Dispatcher.Invoke(() =>
+        _player.TimeChanged += (_, e) => PostPreview(() =>
         {
             if (!_seeking && _info is not null)
                 SeekSlider.Value = Math.Clamp(e.Time / 1000.0, 0, _info.Duration.TotalSeconds);
             CurrentTimeText.Text = FormatDisplay(TimeSpan.FromMilliseconds(Math.Max(0, e.Time)));
         });
-        _player.Playing += (_, _) => Dispatcher.Invoke(() => PlayPauseButton.Content = "Pause");
-        _player.Paused += (_, _) => Dispatcher.Invoke(() => PlayPauseButton.Content = "Play");
-        _player.Stopped += (_, _) => Dispatcher.Invoke(() => PlayPauseButton.Content = "Play");
+        _player.Playing += (_, _) => PostPreview(() => PlayPauseButton.Content = "Pause");
+        _player.Paused += (_, _) => PostPreview(() => PlayPauseButton.Content = "Play");
+        _player.Stopped += (_, _) => PostPreview(() => PlayPauseButton.Content = "Play");
 
+        UpdateOutputMode();
+        UpdateBusyControls();
         Loaded += MainWindow_Loaded;
         Closing += MainWindow_Closing;
+    }
+
+    private void PostPreview(Action action)
+    {
+        if (!_closing && !Dispatcher.HasShutdownStarted)
+            Dispatcher.BeginInvoke(new Action(() => { if (!_closing) action(); }));
+    }
+
+    private bool IsGifSelected => OutputFormatCombo is not null &&
+        GetComboText(OutputFormatCombo) == "Animated GIF";
+
+    private void OutputFormat_Changed(object sender, SelectionChangedEventArgs e) => UpdateOutputMode();
+
+    private void UpdateOutputMode()
+    {
+        if (GifOptionsPanel is null || VideoOutputPanel is null || ExportButton is null || ScrubMetadataBox is null) return;
+        bool gif = IsGifSelected;
+        GifOptionsPanel.Visibility = gif ? Visibility.Visible : Visibility.Collapsed;
+        VideoOutputPanel.Visibility = gif ? Visibility.Collapsed : Visibility.Visible;
+        ScrubMetadataBox.IsEnabled = !gif;
+        ExportButton.Content = gif ? "EXPORT GIF" : "EXPORT";
+    }
+
+    private void UpdateBusyControls()
+    {
+        bool busy = _loading || _exportCts is not null;
+        OpenButton.IsEnabled = !busy;
+        ReloadButton.IsEnabled = !busy && _inputPath is not null;
+        ExportButton.IsEnabled = !busy && _info is not null;
+        CancelButton.IsEnabled = _exportCts is not null;
     }
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
@@ -77,7 +112,8 @@ public partial class MainWindow : Window
             }
             var encoders = await _exportService.DetectEncodersAsync();
             var nv = new[] { "h264_nvenc", "hevc_nvenc", "av1_nvenc" }.Where(encoders.Contains).ToArray();
-            StatusText.Text = nv.Length > 0 ? $"Ready • GPU encoders: {string.Join(", ", nv)}" : "Ready • NVENC not detected; Automatic will use CPU H.264.";
+            if (!_closing && _exportCts is null)
+                StatusText.Text = nv.Length > 0 ? "Ready • Automatic tries NVENC, then CPU if needed." : "Ready • Automatic uses CPU H.264.";
         }
         catch (Exception ex)
         {
@@ -87,6 +123,9 @@ public partial class MainWindow : Window
 
     private async Task LoadVideoAsync(string path)
     {
+        if (_loading || _exportCts is not null || _closing) return;
+        _loading = true;
+        UpdateBusyControls();
         try
         {
             var fullPath = Path.GetFullPath(path);
@@ -94,9 +133,12 @@ public partial class MainWindow : Window
                 throw new InvalidOperationException("That file type is not in ClipForge's supported local-video list.");
 
             StatusText.Text = "Reading video…";
+            var nextInfo = await ProbeService.ProbeAsync(fullPath);
+            if (_closing) return;
             _player.Stop();
             _media?.Dispose();
-            _info = await ProbeService.ProbeAsync(fullPath);
+            _media = null;
+            _info = nextInfo;
             _inputPath = _info.Path;
 
             FileNameText.Text = Path.GetFileName(_inputPath);
@@ -105,10 +147,11 @@ public partial class MainWindow : Window
             CurrentTimeText.Text = "00:00.000";
 
             var seconds = Math.Max(0.001, _info.Duration.TotalSeconds);
+            _updatingTrim = true;
             SeekSlider.Maximum = seconds;
+            SeekSlider.Value = 0;
             StartSlider.Maximum = seconds;
             EndSlider.Maximum = seconds;
-            _updatingTrim = true;
             StartSlider.Value = 0;
             EndSlider.Value = seconds;
             _updatingTrim = false;
@@ -119,6 +162,12 @@ public partial class MainWindow : Window
             CropWBox.Text = _info.Width.ToString(CultureInfo.InvariantCulture);
             CropHBox.Text = _info.Height.ToString(CultureInfo.InvariantCulture);
 
+            CropModeCombo.SelectedIndex = 0;
+            RotateCombo.SelectedIndex = 0;
+            FlipHBox.IsChecked = false;
+            FlipVBox.IsChecked = false;
+            MuteBox.IsChecked = false;
+            VolumeSlider.Value = 1;
             _media = new Media(_libVlc, new Uri(_inputPath));
             // New files start with neutral picture controls; export and preview stay in sync.
             BrightnessSlider.Value = 0;
@@ -128,15 +177,22 @@ public partial class MainWindow : Window
             _player.Play(_media);
             _player.Pause();
             ApplyPicturePreview();
-            ExportButton.IsEnabled = true;
             Title = $"ClipForge — {Path.GetFileName(_inputPath)}";
             await UpdateEncoderStatusAsync();
             UpdateCropOverlay();
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, ex.Message, "Could not open video", MessageBoxButton.OK, MessageBoxImage.Error);
-            StatusText.Text = "Open failed.";
+            if (!_closing)
+            {
+                MessageBox.Show(this, ex.Message, "Could not open video", MessageBoxButton.OK, MessageBoxImage.Error);
+                StatusText.Text = "Open failed.";
+            }
+        }
+        finally
+        {
+            _loading = false;
+            if (!_closing) UpdateBusyControls();
         }
     }
 
@@ -157,7 +213,7 @@ public partial class MainWindow : Window
 
     private void Window_DragOver(object sender, DragEventArgs e)
     {
-        bool valid = e.Data.GetData(DataFormats.FileDrop) is string[] files &&
+        bool valid = !_loading && _exportCts is null && e.Data.GetData(DataFormats.FileDrop) is string[] files &&
                      files.Length > 0 &&
                      File.Exists(files[0]) &&
                      IsSupportedVideoPath(files[0]);
@@ -191,8 +247,7 @@ public partial class MainWindow : Window
     private void SeekSlider_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e) => _seeking = true;
     private void SeekSlider_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
-        if (_info is null) return;
-        _player.Time = (long)(SeekSlider.Value * 1000.0);
+        if (_info is not null) _player.Time = (long)(SeekSlider.Value * 1000.0);
         _seeking = false;
     }
     private void SeekSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -217,8 +272,9 @@ public partial class MainWindow : Window
         _updatingTrim = true;
         if (StartSlider.Value >= EndSlider.Value)
         {
-            if (ReferenceEquals(sender, StartSlider)) EndSlider.Value = Math.Min(_info.Duration.TotalSeconds, StartSlider.Value + 0.001);
-            else StartSlider.Value = Math.Max(0, EndSlider.Value - 0.001);
+            var gap = Math.Min(0.001, _info.Duration.TotalSeconds);
+            if (ReferenceEquals(sender, StartSlider)) StartSlider.Value = Math.Max(0, EndSlider.Value - gap);
+            else EndSlider.Value = Math.Min(_info.Duration.TotalSeconds, StartSlider.Value + gap);
         }
         _updatingTrim = false;
         UpdateTrimText();
@@ -245,6 +301,7 @@ public partial class MainWindow : Window
 
     private void MuteBox_Changed(object sender, RoutedEventArgs e)
     {
+        if (VolumeSlider is null || MuteBox is null) return;
         VolumeSlider.IsEnabled = MuteBox.IsChecked != true;
         if (_player is not null) _player.Mute = MuteBox.IsChecked == true;
     }
@@ -428,7 +485,8 @@ public partial class MainWindow : Window
         if (mode == "Draw Custom")
         {
             crop = (ParseInt(CropXBox.Text), ParseInt(CropYBox.Text), ParseInt(CropWBox.Text), ParseInt(CropHBox.Text));
-            if (crop.w <= 1 || crop.h <= 1) crop = (0, 0, _info.Width, _info.Height);
+            if (_info.Width < 2 || _info.Height < 2) return;
+            crop = ExportService.NormalizeCustomCrop(_info, new EditSettings { CropX = crop.x, CropY = crop.y, CropWidth = crop.w, CropHeight = crop.h });
         }
         else crop = PresetCrop(mode, _info.Width, _info.Height);
 
@@ -534,32 +592,42 @@ public partial class MainWindow : Window
             Encoder = GetComboText(EncoderCombo),
             Quality = GetComboText(QualityCombo),
             SmartFastCopy = FastCopyBox.IsChecked == true,
-            ScrubMetadata = ScrubMetadataBox.IsChecked == true
+            ScrubMetadata = ScrubMetadataBox.IsChecked == true,
+            GifFps = GifFpsCombo.SelectedIndex == 1 ? 60 : 30,
+            GifMaxEdge = GifSizeCombo.SelectedIndex switch { 0 => 480, 2 => 1080, 3 => 0, _ => 720 },
+            GifLoop = GifLoopBox.IsChecked == true
         };
     }
 
     private async void Export_Click(object sender, RoutedEventArgs e)
     {
-        if (_info is null || _inputPath is null) return;
+        if (_info is null || _inputPath is null || _loading || _exportCts is not null) return;
         if (FfmpegLocator.FindFfmpeg() is null)
         {
             MessageBox.Show(this, "FFmpeg is missing. Run scripts\\Setup-FFmpeg.ps1 and rebuild/publish ClipForge.", "FFmpeg missing", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
+        bool gif = IsGifSelected;
+        string extension = gif ? ".gif" : GetComboText(OutputFormatCombo) == "MKV video" ? ".mkv" : ".mp4";
         var d = new SaveFileDialog
         {
-            Title = "Export video",
-            Filter = "MP4 video|*.mp4|Matroska video|*.mkv",
-            DefaultExt = ".mp4",
+            Title = gif ? "Export animated GIF" : "Export video",
+            Filter = gif ? "Animated GIF|*.gif" : extension == ".mkv" ? "Matroska video|*.mkv" : "MP4 video|*.mp4",
+            DefaultExt = extension,
             AddExtension = true,
-            FileName = Path.GetFileNameWithoutExtension(_inputPath) + " - Edited.mp4",
+            FileName = Path.GetFileNameWithoutExtension(_inputPath) + " - Edited" + extension,
             InitialDirectory = Path.GetDirectoryName(_inputPath)
         };
         if (d.ShowDialog(this) != true) return;
 
         string inputFullPath = Path.GetFullPath(_inputPath);
         string outputFullPath = Path.GetFullPath(d.FileName);
+        if (!string.Equals(Path.GetExtension(outputFullPath), extension, StringComparison.OrdinalIgnoreCase))
+        {
+            MessageBox.Show(this, "The filename must end in " + extension + ".", "Output format", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
         if (string.Equals(inputFullPath, outputFullPath, StringComparison.OrdinalIgnoreCase))
         {
             MessageBox.Show(this, "Choose a different output filename. ClipForge will not overwrite the source video.", "Source protected", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -569,21 +637,24 @@ public partial class MainWindow : Window
         try
         {
             _exportCts = new CancellationTokenSource();
-            ExportButton.IsEnabled = false;
-            CancelButton.IsEnabled = true;
+            UpdateBusyControls();
+            var settings = GatherSettings();
             ExportProgress.Value = 0;
             ExportProgressText.Text = "0%";
-            StatusText.Text = "Exporting…";
+            StatusText.Text = gif ? "Preparing GIF palette…" : "Exporting…";
+            var activeExport = _exportCts;
             var progress = new Progress<double>(p =>
             {
+                if (_exportCts != activeExport || _closing) return;
                 ExportProgress.Value = p;
                 ExportProgressText.Text = $"{p:0}%";
-                StatusText.Text = $"Exporting… {p:0}%";
+                StatusText.Text = gif ? (p < 35 ? $"GIF palette… {p:0}%" : $"Rendering GIF… {p:0}%") : $"Exporting… {p:0}%";
             });
-            await _exportService.ExportAsync(_info, GatherSettings(), d.FileName, progress, _exportCts.Token);
+            await _exportService.ExportAsync(_info, settings, d.FileName, progress, activeExport.Token);
             ExportProgress.Value = 100;
             ExportProgressText.Text = "100%";
             StatusText.Text = "Export complete: " + d.FileName;
+            if (_closeAfterExport) return;
             System.Media.SystemSounds.Asterisk.Play();
             var result = MessageBox.Show(this, "Export complete.\n\nOpen the output folder?", "ClipForge", MessageBoxButton.YesNo, MessageBoxImage.Information);
             if (result == MessageBoxResult.Yes)
@@ -606,14 +677,14 @@ public partial class MainWindow : Window
         {
             ExportProgressText.Text = "";
             StatusText.Text = "Export failed.";
-            MessageBox.Show(this, ex.Message, "Export failed", MessageBoxButton.OK, MessageBoxImage.Error);
+            if (!_closeAfterExport) MessageBox.Show(this, ex.Message, "Export failed", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
             _exportCts?.Dispose();
             _exportCts = null;
-            ExportButton.IsEnabled = true;
-            CancelButton.IsEnabled = false;
+            UpdateBusyControls();
+            if (_closeAfterExport) Close();
         }
     }
 
@@ -625,8 +696,16 @@ public partial class MainWindow : Window
 
     private void MainWindow_Closing(object? sender, CancelEventArgs e)
     {
-        _exportCts?.Cancel();
-        _exportService.Cancel();
+        if (_exportCts is not null)
+        {
+            e.Cancel = true;
+            _closeAfterExport = true;
+            _exportCts.Cancel();
+            _exportService.Cancel();
+            StatusText.Text = "Cancelling export before closing…";
+            return;
+        }
+        _closing = true;
         _player.Stop();
         _media?.Dispose();
         VideoView.Dispose();
@@ -639,7 +718,7 @@ public partial class MainWindow : Window
 
     private static int ParseInt(string? s) => int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n : 0;
     private static string GetComboText(ComboBox combo) => (combo.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? combo.Text;
-    private static string FormatDisplay(TimeSpan t) => t.TotalHours >= 1 ? t.ToString(@"h\:mm\:ss\.fff") : t.ToString(@"m\:ss\.fff");
+    private static string FormatDisplay(TimeSpan t) => t.TotalHours >= 1 ? $"{(long)t.TotalHours}:{t.Minutes:00}:{t.Seconds:00}.{t.Milliseconds:000}" : t.ToString(@"m\:ss\.fff");
     private static string FormatBytes(long bytes)
     {
         if (bytes <= 0) return "size unknown";
